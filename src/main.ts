@@ -1,9 +1,10 @@
 import './style.css';
 import JSZip from 'jszip';
-import { compressImage } from './compressors/image';
+import { compressImage, unitToPixels } from './compressors/image';
 import { compressPdf } from './compressors/pdf';
 import type {
   CompressionSettings,
+  DimensionUnit,
   FileKind,
   ImageFitMode,
   ImageOutputFormat,
@@ -16,7 +17,13 @@ const PRESETS: Record<
   Exclude<PresetLevel, 'custom'>,
   Omit<
     CompressionSettings,
-    'preset' | 'targetSizeBytes' | 'imageCustomWidth' | 'imageCustomHeight' | 'imageFitMode'
+    | 'preset'
+    | 'targetSizeBytes'
+    | 'imageCustomWidth'
+    | 'imageCustomHeight'
+    | 'imageDimensionUnit'
+    | 'imageDpi'
+    | 'imageFitMode'
   >
 > = {
   extreme: {
@@ -51,8 +58,10 @@ let targetUnit: 'KB' | 'MB' = 'KB';
 let settings: CompressionSettings = {
   preset: 'balanced',
   ...PRESETS.balanced,
-  imageCustomWidth: 600,
-  imageCustomHeight: 600,
+  imageCustomWidth: 912,
+  imageCustomHeight: 569,
+  imageDimensionUnit: 'px',
+  imageDpi: 300,
   imageFitMode: 'cover',
   targetSizeBytes: null,
 };
@@ -234,10 +243,23 @@ function applyPreset(preset: Exclude<PresetLevel, 'custom'>): void {
     ...PRESETS[preset],
     imageCustomWidth: settings.imageCustomWidth,
     imageCustomHeight: settings.imageCustomHeight,
+    imageDimensionUnit: settings.imageDimensionUnit,
+    imageDpi: settings.imageDpi,
     imageFitMode: settings.imageFitMode,
     targetSizeBytes: settings.targetSizeBytes,
   };
   render();
+}
+
+async function saveAndDownload(): Promise<void> {
+  const doneItems = queue.filter((i) => i.status === 'done' && i.compressedBlob);
+  if (doneItems.length === 0) return;
+  if (doneItems.length === 1) {
+    const item = doneItems[0];
+    downloadBlob(item.compressedBlob!, item.outputName ?? item.file.name);
+    return;
+  }
+  await downloadAllZip();
 }
 
 function computeTotals(): { original: number; compressed: number; savedPct: number } {
@@ -374,10 +396,12 @@ function render(): void {
       <main class="workspace">
         <aside class="panel">
           <div class="panel-head">
-            <span>Compression Deck</span>
+            <span>Resizer Options</span>
             <span>${settings.preset.toUpperCase()}</span>
           </div>
           <div class="panel-body">
+            <span class="field-hint">Configure custom dimensions and strict file size targets permanently visible at maximum clarity.</span>
+
             <div class="preset-grid">
               <button class="preset-btn ${settings.preset === 'extreme' ? 'active' : ''}" data-preset="extreme">
                 <span class="preset-name">Extreme</span>
@@ -398,41 +422,10 @@ function render(): void {
             </div>
 
             <div class="control-group">
-              <div class="group-label">Target File Size (Optional)</div>
-              <div class="target-row">
-                <input
-                  id="target-size"
-                  type="number"
-                  min="1"
-                  step="any"
-                  placeholder="e.g. 200 (leave empty = off)"
-                  value="${escapeHtml(targetInput)}"
-                />
-                <select id="target-unit">
-                  <option value="KB" ${targetUnit === 'KB' ? 'selected' : ''}>KB</option>
-                  <option value="MB" ${targetUnit === 'MB' ? 'selected' : ''}>MB</option>
-                </select>
-              </div>
-              <span class="field-hint">${
-                settings.targetSizeBytes
-                  ? `Auto-tunes quality & scale to fit ≤ ${formatBytes(settings.targetSizeBytes)}`
-                  : 'Leave empty to use quality presets below'
-              }</span>
-            </div>
-
-            <div class="control-group">
-              <div class="group-label">Image Controls</div>
+              <div class="group-label">📐 Step 1: Dimensions</div>
               <div class="field">
                 <div class="field-row">
-                  <span>Quality</span>
-                  <span class="field-val">${Math.round(settings.imageQuality * 100)}%</span>
-                </div>
-                <input id="img-quality" type="range" min="15" max="95" value="${Math.round(settings.imageQuality * 100)}" />
-              </div>
-
-              <div class="field">
-                <div class="field-row">
-                  <span>Size / Standard</span>
+                  <span>Preset / Standard</span>
                 </div>
                 <select id="img-dim">
                   <optgroup label="Scale">
@@ -450,54 +443,104 @@ function render(): void {
                     <option value="square-1080" ${settings.imageResizePreset === 'square-1080' ? 'selected' : ''}>Square (1080×1080)</option>
                     <option value="hd-1080" ${settings.imageResizePreset === 'hd-1080' ? 'selected' : ''}>HD 16:9 (1920×1080)</option>
                     <option value="a4-150" ${settings.imageResizePreset === 'a4-150' ? 'selected' : ''}>A4 Portrait 150 DPI (1240×1754)</option>
-                    <option value="custom-wh" ${settings.imageResizePreset === 'custom-wh' ? 'selected' : ''}>Custom Width × Height…</option>
+                    <option value="custom-wh" ${settings.imageResizePreset === 'custom-wh' ? 'selected' : ''}>Custom Width × Height</option>
                   </optgroup>
                 </select>
               </div>
 
-              ${
-                settings.imageResizePreset === 'custom-wh'
-                  ? `
+              <div class="wh-row">
                 <div class="field">
-                  <div class="field-row">
-                    <span>Custom W × H (px)</span>
-                  </div>
-                  <div class="wh-row">
-                    <input id="img-custom-w" type="number" min="16" max="8000" value="${settings.imageCustomWidth}" placeholder="Width" />
-                    <input id="img-custom-h" type="number" min="16" max="8000" value="${settings.imageCustomHeight}" placeholder="Height" />
-                  </div>
+                  <div class="field-row"><span>Width</span></div>
+                  <input id="img-custom-w" type="number" min="1" step="any" value="${settings.imageCustomWidth}" placeholder="912" />
                 </div>
-              `
-                  : ''
-              }
-
-              ${
-                settings.imageResizePreset !== 'original' &&
-                !settings.imageResizePreset.startsWith('max-')
-                  ? `
                 <div class="field">
-                  <div class="field-row">
-                    <span>Fit Mode</span>
-                  </div>
-                  <select id="img-fit">
-                    <option value="cover" ${settings.imageFitMode === 'cover' ? 'selected' : ''}>Crop to fill (exact W×H)</option>
-                    <option value="contain" ${settings.imageFitMode === 'contain' ? 'selected' : ''}>Fit inside (no crop)</option>
+                  <div class="field-row"><span>Height</span></div>
+                  <input id="img-custom-h" type="number" min="1" step="any" value="${settings.imageCustomHeight}" placeholder="569" />
+                </div>
+              </div>
+
+              <div class="wh-row">
+                <div class="field">
+                  <div class="field-row"><span>Unit</span></div>
+                  <select id="img-unit">
+                    <option value="px" ${settings.imageDimensionUnit === 'px' ? 'selected' : ''}>Pixels (px)</option>
+                    <option value="in" ${settings.imageDimensionUnit === 'in' ? 'selected' : ''}>Inches (in)</option>
+                    <option value="cm" ${settings.imageDimensionUnit === 'cm' ? 'selected' : ''}>Centimeters (cm)</option>
+                    <option value="mm" ${settings.imageDimensionUnit === 'mm' ? 'selected' : ''}>Millimeters (mm)</option>
                   </select>
                 </div>
-              `
-                  : ''
-              }
+                <div class="field">
+                  <div class="field-row"><span>DPI (Print Quality)</span></div>
+                  <input id="img-dpi" type="number" min="72" max="1200" value="${settings.imageDpi}" />
+                </div>
+              </div>
+              <span class="field-hint">${
+                settings.imageResizePreset === 'custom-wh'
+                  ? `Output: ${unitToPixels(settings.imageCustomWidth, settings.imageDimensionUnit, settings.imageDpi)}×${unitToPixels(settings.imageCustomHeight, settings.imageDimensionUnit, settings.imageDpi)} px`
+                  : 'Edit Width/Height to apply custom dimensions'
+              }</span>
+
+              <div class="field">
+                <div class="field-row"><span>Fit Mode</span></div>
+                <select id="img-fit">
+                  <option value="cover" ${settings.imageFitMode === 'cover' ? 'selected' : ''}>Crop to fill (exact W×H)</option>
+                  <option value="contain" ${settings.imageFitMode === 'contain' ? 'selected' : ''}>Fit inside (no crop)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="group-label">💾 Step 2: Strict File Size Limit (Optional)</div>
+              <div class="target-row">
+                <div class="field">
+                  <div class="field-row"><span>Target Limit</span></div>
+                  <input
+                    id="target-size"
+                    type="number"
+                    min="1"
+                    step="any"
+                    placeholder="e.g., 200"
+                    value="${escapeHtml(targetInput)}"
+                  />
+                </div>
+                <div class="field">
+                  <div class="field-row"><span>Unit</span></div>
+                  <select id="target-unit">
+                    <option value="KB" ${targetUnit === 'KB' ? 'selected' : ''}>KB</option>
+                    <option value="MB" ${targetUnit === 'MB' ? 'selected' : ''}>MB</option>
+                  </select>
+                </div>
+              </div>
+              <span class="field-hint">⚡ Precision targeting locks your file size right under this limit (between 90% and 100% of target value).</span>
+            </div>
+
+            <div class="control-group">
+              <div class="group-label">Save As Format</div>
+              <div class="format-grid">
+                <button class="format-btn ${settings.imageFormat === 'jpeg' ? 'active' : ''}" data-format="jpeg" type="button">
+                  <span class="format-name">JPEG</span>
+                  <span class="format-desc">Standard</span>
+                </button>
+                <button class="format-btn ${settings.imageFormat === 'jpg' ? 'active' : ''}" data-format="jpg" type="button">
+                  <span class="format-name">JPG</span>
+                  <span class="format-desc">Classic</span>
+                </button>
+                <button class="format-btn ${settings.imageFormat === 'png' ? 'active' : ''}" data-format="png" type="button">
+                  <span class="format-name">PNG</span>
+                  <span class="format-desc">Lossless</span>
+                </button>
+                <button class="format-btn ${settings.imageFormat === 'webp' || settings.imageFormat === 'auto' ? 'active' : ''}" data-format="webp" type="button">
+                  <span class="format-name">WEBP</span>
+                  <span class="format-desc">Modern</span>
+                </button>
+              </div>
 
               <div class="field">
                 <div class="field-row">
-                  <span>Output Format</span>
+                  <span>Image Quality</span>
+                  <span class="field-val">${Math.round(settings.imageQuality * 100)}%</span>
                 </div>
-                <select id="img-format">
-                  <option value="auto" ${settings.imageFormat === 'auto' ? 'selected' : ''}>Auto (PNG→WebP, keep JPG/WebP)</option>
-                  <option value="webp" ${settings.imageFormat === 'webp' ? 'selected' : ''}>WebP (Smallest)</option>
-                  <option value="jpeg" ${settings.imageFormat === 'jpeg' ? 'selected' : ''}>JPEG</option>
-                  <option value="png" ${settings.imageFormat === 'png' ? 'selected' : ''}>PNG (Lossless)</option>
-                </select>
+                <input id="img-quality" type="range" min="15" max="95" value="${Math.round(settings.imageQuality * 100)}" />
               </div>
             </div>
 
@@ -518,6 +561,11 @@ function render(): void {
                 </div>
                 <input id="pdf-quality" type="range" min="30" max="92" value="${Math.round(settings.pdfQuality * 100)}" />
               </div>
+            </div>
+
+            <div class="deck-actions">
+              <button class="btn" id="apply-changes-btn" type="button" ${queue.length === 0 || isProcessing ? 'disabled' : ''}>Apply Changes</button>
+              <button class="btn btn-primary" id="save-download-btn" type="button" ${doneCount === 0 ? 'disabled' : ''}>Save &amp; Download</button>
             </div>
           </div>
         </aside>
@@ -619,12 +667,6 @@ function bindEvents(): void {
   targetSizeEl?.addEventListener('input', () => {
     targetInput = targetSizeEl.value;
     syncTargetBytes();
-    const hint = targetSizeEl.closest('.control-group')?.querySelector('.field-hint');
-    if (hint) {
-      hint.textContent = settings.targetSizeBytes
-        ? `Auto-tunes quality & scale to fit ≤ ${formatBytes(settings.targetSizeBytes)}`
-        : 'Leave empty to use quality presets below';
-    }
   });
 
   const targetUnitEl = document.getElementById('target-unit') as HTMLSelectElement | null;
@@ -643,6 +685,15 @@ function bindEvents(): void {
   });
   imgQuality?.addEventListener('change', () => render());
 
+  const PRESET_DIMS: Partial<Record<ImageResizePreset, { w: number; h: number }>> = {
+    'passport-us': { w: 600, h: 600 },
+    'passport-eu-in': { w: 413, h: 531 },
+    'pan-in': { w: 295, h: 413 },
+    'square-1080': { w: 1080, h: 1080 },
+    'hd-1080': { w: 1920, h: 1080 },
+    'a4-150': { w: 1240, h: 1754 },
+  };
+
   const imgDim = document.getElementById('img-dim') as HTMLSelectElement | null;
   imgDim?.addEventListener('change', () => {
     settings.preset = 'custom';
@@ -652,20 +703,44 @@ function bindEvents(): void {
     else if (val === 'max-2560') settings.imageMaxDimension = 2560;
     else if (val === 'max-1920') settings.imageMaxDimension = 1920;
     else if (val === 'max-1280') settings.imageMaxDimension = 1280;
-    else settings.imageMaxDimension = 0;
+    else {
+      settings.imageMaxDimension = 0;
+      const d = PRESET_DIMS[val];
+      if (d) {
+        settings.imageCustomWidth = d.w;
+        settings.imageCustomHeight = d.h;
+        settings.imageDimensionUnit = 'px';
+      }
+    }
     render();
   });
 
   const imgCustomW = document.getElementById('img-custom-w') as HTMLInputElement | null;
   imgCustomW?.addEventListener('input', () => {
     settings.preset = 'custom';
-    settings.imageCustomWidth = Math.max(16, Number(imgCustomW.value) || 600);
+    settings.imageResizePreset = 'custom-wh';
+    settings.imageCustomWidth = Math.max(1, Number(imgCustomW.value) || 912);
   });
 
   const imgCustomH = document.getElementById('img-custom-h') as HTMLInputElement | null;
   imgCustomH?.addEventListener('input', () => {
     settings.preset = 'custom';
-    settings.imageCustomHeight = Math.max(16, Number(imgCustomH.value) || 600);
+    settings.imageResizePreset = 'custom-wh';
+    settings.imageCustomHeight = Math.max(1, Number(imgCustomH.value) || 569);
+  });
+
+  const imgUnit = document.getElementById('img-unit') as HTMLSelectElement | null;
+  imgUnit?.addEventListener('change', () => {
+    settings.preset = 'custom';
+    settings.imageResizePreset = 'custom-wh';
+    settings.imageDimensionUnit = imgUnit.value as DimensionUnit;
+    render();
+  });
+
+  const imgDpi = document.getElementById('img-dpi') as HTMLInputElement | null;
+  imgDpi?.addEventListener('input', () => {
+    settings.preset = 'custom';
+    settings.imageDpi = Math.max(72, Number(imgDpi.value) || 300);
   });
 
   const imgFit = document.getElementById('img-fit') as HTMLSelectElement | null;
@@ -675,12 +750,16 @@ function bindEvents(): void {
     render();
   });
 
-  const imgFormat = document.getElementById('img-format') as HTMLSelectElement | null;
-  imgFormat?.addEventListener('change', () => {
-    settings.preset = 'custom';
-    settings.imageFormat = imgFormat.value as ImageOutputFormat;
-    render();
+  document.querySelectorAll<HTMLButtonElement>('[data-format]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      settings.preset = 'custom';
+      settings.imageFormat = btn.dataset.format as ImageOutputFormat;
+      render();
+    });
   });
+
+  document.getElementById('apply-changes-btn')?.addEventListener('click', recompressAll);
+  document.getElementById('save-download-btn')?.addEventListener('click', () => void saveAndDownload());
 
   const pdfDpi = document.getElementById('pdf-dpi') as HTMLInputElement | null;
   pdfDpi?.addEventListener('input', () => {
