@@ -1,4 +1,10 @@
-import type { CompressionSettings, ImageFitMode, ImageOutputFormat, ImageResizePreset } from '../types';
+import type {
+  CompressionSettings,
+  DimensionUnit,
+  ImageFitMode,
+  ImageOutputFormat,
+  ImageResizePreset,
+} from '../types';
 
 export interface ImageCompressionResult {
   blob: Blob;
@@ -19,6 +25,7 @@ const EXACT_SIZE_PRESETS: Partial<Record<ImageResizePreset, { width: number; hei
 
 const MIME_BY_FORMAT: Record<Exclude<ImageOutputFormat, 'auto'>, string> = {
   jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
   webp: 'image/webp',
   png: 'image/png',
 };
@@ -28,6 +35,20 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/webp': 'webp',
   'image/png': 'png',
 };
+
+function resolveOutputExt(mime: string, format: ImageOutputFormat): string {
+  if (format === 'jpeg') return 'jpeg';
+  if (format === 'jpg') return 'jpg';
+  return EXT_BY_MIME[mime] ?? 'jpg';
+}
+
+export function unitToPixels(value: number, unit: DimensionUnit, dpi: number): number {
+  const safeDpi = Math.max(1, dpi || 300);
+  if (unit === 'in') return Math.max(1, Math.round(value * safeDpi));
+  if (unit === 'cm') return Math.max(1, Math.round((value / 2.54) * safeDpi));
+  if (unit === 'mm') return Math.max(1, Math.round((value / 25.4) * safeDpi));
+  return Math.max(1, Math.round(value));
+}
 
 function resolveTargetMime(file: File, format: ImageOutputFormat): string {
   if (format !== 'auto') return MIME_BY_FORMAT[format];
@@ -114,11 +135,11 @@ async function compressToTargetSize(
   const maxScaleSteps = lockDimensions ? 1 : 6;
 
   for (let scaleStep = 0; scaleStep < maxScaleSteps; scaleStep++) {
-    let low = 0.05;
-    let high = scaleStep === 0 ? 0.95 : 0.75;
+    let low = 0.01;
+    let high = scaleStep === 0 ? 1.0 : 0.85;
     let bestUnder: Blob | null = null;
 
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 10; i++) {
       const mid = (low + high) / 2;
       const blob = await renderAndEncode(bitmap, w, h, mime, mid, fit);
       if (!smallest || blob.size < smallest.blob.size) {
@@ -145,9 +166,12 @@ async function compressToTargetSize(
 
 function resolveExactTarget(settings: CompressionSettings): { width: number; height: number } | null {
   if (settings.imageResizePreset === 'custom-wh') {
-    const w = Math.max(16, Math.round(settings.imageCustomWidth || 600));
-    const h = Math.max(16, Math.round(settings.imageCustomHeight || 600));
-    return { width: w, height: h };
+    const wPx = unitToPixels(settings.imageCustomWidth || 912, settings.imageDimensionUnit, settings.imageDpi);
+    const hPx = unitToPixels(settings.imageCustomHeight || 569, settings.imageDimensionUnit, settings.imageDpi);
+    return {
+      width: Math.max(16, wPx),
+      height: Math.max(16, hPx),
+    };
   }
   return EXACT_SIZE_PRESETS[settings.imageResizePreset] ?? null;
 }
@@ -215,7 +239,7 @@ export async function compressImage(
           keptOriginal: true,
         };
       }
-      const ext = EXT_BY_MIME[targetMime] ?? 'jpg';
+      const ext = resolveOutputExt(targetMime, settings.imageFormat);
       return {
         blob: res.blob,
         outputName: replaceExt(file.name, ext),
@@ -244,7 +268,7 @@ export async function compressImage(
       };
     }
 
-    const ext = EXT_BY_MIME[targetMime] ?? 'jpg';
+    const ext = resolveOutputExt(targetMime, settings.imageFormat);
     return {
       blob,
       outputName: replaceExt(file.name, ext),

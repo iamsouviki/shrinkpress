@@ -2,7 +2,9 @@ export type FileKind = 'image' | 'pdf';
 
 export type PresetLevel = 'extreme' | 'balanced' | 'high' | 'custom';
 
-export type ImageOutputFormat = 'auto' | 'jpeg' | 'webp' | 'png';
+export type ImageOutputFormat = 'auto' | 'jpeg' | 'jpg' | 'webp' | 'png';
+
+export type DimensionUnit = 'px' | 'in' | 'cm' | 'mm';
 
 export type ImageResizePreset =
   | 'original'
@@ -26,6 +28,8 @@ export interface CompressionSettings {
   imageResizePreset: ImageResizePreset;
   imageCustomWidth: number;
   imageCustomHeight: number;
+  imageDimensionUnit: DimensionUnit;
+  imageDpi: number;
   imageFitMode: ImageFitMode;
   imageFormat: ImageOutputFormat;
   pdfDpi: number; // 72 - 200
