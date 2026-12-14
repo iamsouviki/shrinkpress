@@ -559,6 +559,11 @@ function render(): void {
           }
         </section>
       </main>
+
+      <footer class="site-footer">
+        <span>Created with <span class="footer-heart" aria-label="love">♥</span> by <strong>Souvik</strong></span>
+        <a href="https://github.com/iamsouviki/shrinkpress" target="_blank" rel="noopener noreferrer">GitHub // iamsouviki/shrinkpress</a>
+      </footer>
     </div>
     ${renderModal()}
   `;
